@@ -1,0 +1,427 @@
+<?php
+// This file is part of Moodle - https://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
+
+namespace filter_curricmap;
+
+use local_curricmap\api\bindings;
+use local_curricmap\api\curriculum;
+use local_curricmap\api\resources;
+
+/**
+ * Renders curriculum placeholder spans live at display time.
+ *
+ * A placeholder is authored (by tiny_curricmap or by hand) as
+ *   <span class="curricmap" data-curricmap-node="slug_year_uuid"
+ *         data-curricmap-display="inline">fallback text</span>
+ * and replaced here with the node's current title, outcome text and visible
+ * resources from the local_curricmap mirror. Rendering is student-safe: Sofia
+ * deep links appear only for viewstaffmeta holders. Year resolution is
+ * anchor-aware — when the stored key's year does not match the viewing
+ * course's anchors, the raw uuid is re-resolved under the anchor years, so
+ * rolled-over and copied content self-heals without rewriting.
+ *
+ * @package   filter_curricmap
+ * @copyright 2026 The Royal Veterinary College
+ * @license   https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+class text_filter extends \core_filters\text_filter {
+    /** @var string Placeholder span pattern (fallback text is plain, no nested markup). */
+    const PATTERN = '~<span\b([^>]*\bdata-curricmap-node="[^"]*"[^>]*)>(.*?)</span>~is';
+
+    /** @var array Per-request node cache, composed key => node record or null. */
+    protected static $nodecache = [];
+
+    /** @var array Per-request anchor cache, courseid => node records. */
+    protected static $anchorcache = [];
+
+    /**
+     * Replace placeholder spans with live renders.
+     *
+     * @param string $text Text to filter.
+     * @param array $options Filter options.
+     * @return string
+     */
+    public function filter($text, array $options = []) {
+        if (!is_string($text) || $text === '') {
+            return $text;
+        }
+        if (stripos($text, 'data-curricmap-node') === false) {
+            return $text;
+        }
+        if (!isset($options['originalformat'])) {
+            // Called via format_string (headings, names): leave the fallback text.
+            return $text;
+        }
+        if (!class_exists(curriculum::class)) {
+            // The local plugin is gone: degrade to the readable fallback text.
+            return $text;
+        }
+        if ($this->is_excluded_context()) {
+            return $text;
+        }
+        return preg_replace_callback(
+            self::PATTERN,
+            fn(array $match) => $this->render_placeholder($match[1], $match[2]),
+            $text
+        );
+    }
+
+    /**
+     * Quiz and question-engine content never renders placeholders.
+     *
+     * @return bool
+     */
+    protected function is_excluded_context(): bool {
+        if (!($this->context instanceof \context_module)) {
+            return false;
+        }
+        $coursecontext = $this->context->get_course_context(false);
+        if (!$coursecontext) {
+            return false;
+        }
+        $modinfo = get_fast_modinfo($coursecontext->instanceid);
+        $cm = $modinfo->cms[$this->context->instanceid] ?? null;
+        return $cm && $cm->modname === 'quiz';
+    }
+
+    /**
+     * Render one placeholder from its span attributes and fallback text.
+     *
+     * @param string $attributes The span tag's attribute string.
+     * @param string $fallback The span's inner fallback text.
+     * @return string
+     */
+    protected function render_placeholder(string $attributes, string $fallback): string {
+        $key = $this->attribute($attributes, 'node');
+        $display = $this->attribute($attributes, 'display') ?: 'inline';
+        $uplink = $this->attribute($attributes, 'uplink') === '1';
+
+        $courseid = $this->courseid();
+        $resolved = $this->resolve_node($key, $courseid);
+
+        if ($resolved['node'] === null) {
+            $title = $resolved['lastknown'] ?? trim(html_to_text($fallback, 0, false));
+            return \html_writer::span(
+                get_string('notavailable', 'filter_curricmap', s($title)),
+                'curricmap-unavailable text-muted'
+            );
+        }
+        if (!$resolved['incourse']) {
+            return \html_writer::span(
+                get_string('notincourse', 'filter_curricmap', s($resolved['node']->title)),
+                'curricmap-unavailable text-muted'
+            );
+        }
+
+        $node = $resolved['node'];
+        if ($display === 'card') {
+            return $this->render_card($node, $courseid, $uplink);
+        }
+        return $this->render_inline($node, $uplink);
+    }
+
+    /**
+     * Extract one data-curricmap-* attribute value from a span's attributes.
+     *
+     * @param string $attributes The span tag's attribute string.
+     * @param string $name Attribute suffix: node, display or uplink.
+     * @return string Empty when absent.
+     */
+    protected function attribute(string $attributes, string $name): string {
+        if (preg_match('~\bdata-curricmap-' . $name . '="([^"]*)"~i', $attributes, $match)) {
+            return trim($match[1]);
+        }
+        return '';
+    }
+
+    /**
+     * The viewing course id, or null outside course contexts.
+     *
+     * @return int|null
+     */
+    protected function courseid(): ?int {
+        $coursecontext = $this->context ? $this->context->get_course_context(false) : false;
+        return $coursecontext ? (int) $coursecontext->instanceid : null;
+    }
+
+    /**
+     * Resolve a composed key anchor-aware.
+     *
+     * Candidates are tried in order: the key as written, then the raw uuid
+     * recomposed under each of the course's anchor years. The first live node
+     * that belongs to the course's curriculum wins.
+     *
+     * @param string $key Composed node key from the placeholder.
+     * @param int|null $courseid Viewing course id.
+     * @return array node (live, in-course or null), incourse flag, lastknown title.
+     */
+    protected function resolve_node(string $key, ?int $courseid): array {
+        $anchors = $courseid !== null ? $this->anchors($courseid) : [];
+
+        $candidates = [$key];
+        $uuid = $this->raw_uuid($key);
+        foreach ($anchors as $anchor) {
+            $prefix = $this->key_prefix($anchor->uuid);
+            if ($uuid !== null && $prefix !== null) {
+                $candidates[] = $prefix . '_' . $uuid;
+            }
+        }
+
+        $outofcourse = null;
+        $lastknown = null;
+        foreach (array_unique($candidates) as $candidate) {
+            $node = $this->node($candidate);
+            if (!$node) {
+                continue;
+            }
+            if (!empty($node->deleted)) {
+                $lastknown = $lastknown ?? $node->title;
+                continue;
+            }
+            if ($this->in_course($node, $anchors)) {
+                return ['node' => $node, 'incourse' => true, 'lastknown' => null];
+            }
+            $outofcourse = $outofcourse ?? $node;
+        }
+        if ($outofcourse) {
+            return ['node' => $outofcourse, 'incourse' => false, 'lastknown' => null];
+        }
+        return ['node' => null, 'incourse' => false, 'lastknown' => $lastknown];
+    }
+
+    /**
+     * Whether a node sits within the course's anchored curriculum.
+     *
+     * Courses without anchors have nothing to check against — render.
+     *
+     * @param \stdClass $node Node record.
+     * @param \stdClass[] $anchors The course's anchor nodes.
+     * @return bool
+     */
+    protected function in_course(\stdClass $node, array $anchors): bool {
+        if (!$anchors) {
+            return true;
+        }
+        foreach ($anchors as $anchor) {
+            if ((int) $node->id === (int) $anchor->id) {
+                return true;
+            }
+            if ($node->path && strpos($node->path, '/' . $anchor->id . '/') !== false) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The trailing raw uuid of a composed key, or null when unparseable.
+     *
+     * @param string $key Composed node key.
+     * @return string|null
+     */
+    protected function raw_uuid(string $key): ?string {
+        if (preg_match('~([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$~i', $key, $match)) {
+            return $match[1];
+        }
+        return null;
+    }
+
+    /**
+     * The slug+year prefix of a composed key, or null when unparseable.
+     *
+     * @param string $key Composed node key.
+     * @return string|null
+     */
+    protected function key_prefix(string $key): ?string {
+        $uuid = $this->raw_uuid($key);
+        if ($uuid === null || strlen($key) <= strlen($uuid) + 1) {
+            return null;
+        }
+        return substr($key, 0, -(strlen($uuid) + 1));
+    }
+
+    /**
+     * Cached node lookup (includes soft-deleted rows, flagged).
+     *
+     * @param string $key Composed node key.
+     * @return \stdClass|null
+     */
+    protected function node(string $key): ?\stdClass {
+        if (!array_key_exists($key, self::$nodecache)) {
+            self::$nodecache[$key] = $key === '' ? null : curriculum::node($key);
+        }
+        return self::$nodecache[$key];
+    }
+
+    /**
+     * Cached course anchors.
+     *
+     * @param int $courseid Course id.
+     * @return \stdClass[]
+     */
+    protected function anchors(int $courseid): array {
+        if (!array_key_exists($courseid, self::$anchorcache)) {
+            self::$anchorcache[$courseid] = bindings::anchors($courseid);
+        }
+        return self::$anchorcache[$courseid];
+    }
+
+    /**
+     * Inline render: the node title, Sofia-linked for staff.
+     *
+     * @param \stdClass $node Node record.
+     * @param bool $uplink Whether to append the up-one-level link.
+     * @return string
+     */
+    protected function render_inline(\stdClass $node, bool $uplink): string {
+        return \html_writer::span(
+            $this->title_html($node) . ($uplink ? $this->uplink_html($node) : ''),
+            'curricmap-inline'
+        );
+    }
+
+    /**
+     * Card render: title, a session's outcomes, and the node's visible
+     * resources grouped by type.
+     *
+     * @param \stdClass $node Node record.
+     * @param int|null $courseid Viewing course id (merges course-scoped resources).
+     * @param bool $uplink Whether to append the up-one-level link.
+     * @return string
+     */
+    protected function render_card(\stdClass $node, ?int $courseid, bool $uplink): string {
+        $head = $this->title_html($node);
+        if (!empty($node->code)) {
+            $head .= ' ' . \html_writer::span(s($node->code), 'curricmap-code text-muted');
+        }
+        if ($uplink) {
+            $head .= $this->uplink_html($node);
+        }
+        $out = \html_writer::div($head, 'curricmap-card-head');
+
+        $outcomes = curriculum::children($node->uuid, ['strandoutcome', 'sessionoutcome']);
+        if ($outcomes) {
+            $items = '';
+            foreach ($outcomes as $outcome) {
+                $items .= \html_writer::tag('li', s($outcome->title));
+            }
+            $out .= \html_writer::tag('ul', $items, ['class' => 'curricmap-card-outcomes']);
+        }
+
+        $out .= $this->resources_html($node, $courseid);
+        return \html_writer::div($out, 'curricmap-card');
+    }
+
+    /**
+     * The node title — a Sofia deep link for viewstaffmeta holders, plain
+     * text for everyone else.
+     *
+     * @param \stdClass $node Node record.
+     * @return string
+     */
+    protected function title_html(\stdClass $node): string {
+        $title = s($node->title);
+        $isstaff = $this->context && has_capability('local/curricmap:viewstaffmeta', $this->context);
+        if ($isstaff && !empty($node->sofiaurl)) {
+            return \html_writer::link(
+                $node->sofiaurl,
+                $title,
+                ['class' => 'curricmap-title', 'target' => '_blank', 'rel' => 'noopener']
+            );
+        }
+        return \html_writer::span($title, 'curricmap-title');
+    }
+
+    /**
+     * The node's visible resources (institutional + this course's own),
+     * grouped by type.
+     *
+     * @param \stdClass $node Node record.
+     * @param int|null $courseid Viewing course id.
+     * @return string Empty when the node has no visible resources.
+     */
+    protected function resources_html(\stdClass $node, ?int $courseid): string {
+        $bytype = [];
+        foreach (resources::for_node($node->uuid, $courseid) as $resource) {
+            $bytype[$resource->type][] = $resource;
+        }
+        if (!$bytype) {
+            return '';
+        }
+        $out = '';
+        foreach ($bytype as $type => $rows) {
+            $items = '';
+            foreach ($rows as $resource) {
+                $link = \html_writer::link(
+                    $resource->url,
+                    s($resource->label),
+                    ['target' => '_blank', 'rel' => 'noopener']
+                );
+                $items .= \html_writer::tag('li', $link);
+            }
+            $group = \html_writer::span(s($type), 'curricmap-restype');
+            $group .= \html_writer::tag('ul', $items);
+            $out .= \html_writer::div($group, 'curricmap-resgroup');
+        }
+        return \html_writer::div($out, 'curricmap-card-resources');
+    }
+
+    /**
+     * The up-one-level link: the curricmap icon pointing at the course's
+     * curriculum map activity, labelled with the parent node. Falls back to a
+     * plain "Part of" note when the course has no map activity to land on.
+     *
+     * @param \stdClass $node Node record.
+     * @return string Empty when the node has no live parent.
+     */
+    protected function uplink_html(\stdClass $node): string {
+        global $OUTPUT;
+        $parent = curriculum::parent($node->uuid);
+        if (!$parent || !empty($parent->deleted)) {
+            return '';
+        }
+        $label = get_string('partof', 'filter_curricmap', $parent->title);
+        $icon = $OUTPUT->pix_icon('icon', $label, 'filter_curricmap');
+        $target = $this->course_map_url();
+        if ($target) {
+            return \html_writer::link(
+                $target,
+                $icon,
+                ['class' => 'curricmap-uplink', 'title' => $label]
+            );
+        }
+        return \html_writer::span($icon . ' ' . s($parent->title), 'curricmap-uplink text-muted');
+    }
+
+    /**
+     * The course's first visible curriculum map activity, if any.
+     *
+     * @return \moodle_url|null
+     */
+    protected function course_map_url(): ?\moodle_url {
+        $courseid = $this->courseid();
+        if ($courseid === null || !\core_component::get_component_directory('mod_curricmap')) {
+            return null;
+        }
+        $modinfo = get_fast_modinfo($courseid);
+        foreach ($modinfo->get_instances_of('curricmap') as $cm) {
+            if ($cm->uservisible) {
+                return $cm->url;
+            }
+        }
+        return null;
+    }
+}

@@ -1,0 +1,51 @@
+# filter_curricmap — Curriculum map placeholders
+
+Moodle text filter that renders curriculum placeholder spans **live at display
+time** from the [local_curricmap](https://github.com/RVC-Learn-Digital-Team/moodle-local_curricmap)
+mirror and resources APIs. The authoring half is `tiny_curricmap`; full design
+in the umbrella repo's `TINY_FILTER_CURRICMAP_DESIGN.md`.
+
+## The placeholder
+
+```html
+<span class="curricmap" data-curricmap-node="vet-med_2026_27_<uuid>"
+      data-curricmap-display="inline">Locomotor: LO58 — describe the …</span>
+```
+
+- `data-curricmap-node` — composed node key (`slug_academicyear_uuid`).
+- `data-curricmap-display` — `inline` (title chip) or `card` (title + a
+  session's outcomes + the node's visible resources grouped by type).
+- `data-curricmap-uplink="1"` — optional: append the curricmap icon linking
+  one level up the tree (to the course's curriculum map activity when one
+  exists, otherwise a "Part of: …" note).
+- Inner text is the readable fallback wherever the filter doesn't run.
+
+Placeholders can be hand-typed — the filter doesn't care who authored them,
+which is also how to click-test without tiny_curricmap installed.
+
+## Behaviour
+
+- **Live**: outcome wording follows the Sofia sync; resources attached later
+  (teacher, Panopto engine, library) appear in already-written content on the
+  next view. Nothing is baked into the stored text.
+- **Anchor-aware year fallback**: if the stored key's year doesn't match the
+  viewing course's central anchors, the raw uuid is re-resolved under the
+  anchor year(s) — rolled-over and copied content renders correctly without
+  rewriting (node uuids are stable across academic years).
+- **Student-safe**: Sofia deep links only for `local/curricmap:viewstaffmeta`
+  holders; hidden resources are never rendered; no JavaScript.
+- **Degradation**: deleted nodes render their last-known title with a
+  "no longer available" note; unknown keys render the fallback text; nodes
+  outside the course's curriculum render an honest notice. Never a broken page.
+- **Excluded surfaces**: quiz/question content and `format_string` calls
+  (headings, names) are left untouched.
+
+## Requirements and limitations
+
+- Requires local_curricmap (declared dependency) on the same site.
+- Enable the filter for content in course contexts (Site administration >
+  Plugins > Filters).
+- Placeholder spans travel with content through backup/restore, but bindings
+  and course-scoped resources live in local_curricmap tables and do **not** —
+  restored/duplicated courses must be remapped (rollover tooling is the
+  planned remedy).

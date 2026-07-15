@@ -1,0 +1,269 @@
+<?php
+// This file is part of Moodle - https://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
+
+namespace filter_curricmap;
+
+use local_curricmap\api\bindings;
+use local_curricmap\api\resources;
+
+/**
+ * Tests for the curriculum placeholder filter against a seeded mini-mirror.
+ *
+ * @package   filter_curricmap
+ * @copyright 2026 The Royal Veterinary College
+ * @license   https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ * @covers    \filter_curricmap\text_filter
+ */
+final class text_filter_test extends \advanced_testcase {
+    /** @var string The 2026/27 composed-key prefix. */
+    const PREFIX = 'vet-med_2026_27';
+
+    /** @var string The rolled-over (absent) composed-key prefix. */
+    const OLDPREFIX = 'vet-med_2025_26';
+
+    /** @var string Raw uuid of the year node. */
+    const YEAR = 'aaaaaaaa-1111-4111-8111-111111111111';
+
+    /** @var string Raw uuid of the strand node. */
+    const STRAND = 'bbbbbbbb-2222-4222-8222-222222222222';
+
+    /** @var string Raw uuid of the outcome node. */
+    const OUTCOME = 'cccccccc-3333-4333-8333-333333333333';
+
+    /**
+     * Reset per test.
+     */
+    public function setUp(): void {
+        parent::setUp();
+        $this->resetAfterTest();
+    }
+
+    /**
+     * Seed a programme, a year > strand > outcome ladder, and an anchored course.
+     *
+     * @return \stdClass Ids and records: course, context, year/strand/outcome keys.
+     */
+    private function seed(): \stdClass {
+        global $DB;
+
+        $programme = (object) [
+            'slug' => 'vet-med',
+            'versionlabel' => '2026',
+            'enabled' => 1,
+            'lastsyncstatus' => 'success',
+        ];
+        $programme->id = $DB->insert_record('local_curricmap_programme', $programme);
+
+        $out = new \stdClass();
+        $out->yearkey = self::PREFIX . '_' . self::YEAR;
+        $out->strandkey = self::PREFIX . '_' . self::STRAND;
+        $out->outcomekey = self::PREFIX . '_' . self::OUTCOME;
+
+        $yearid = $this->make_node($programme->id, null, 'year', 'Year 1', $out->yearkey);
+        $strandid = $this->make_node($programme->id, $yearid, 'strand', 'Locomotor', $out->strandkey);
+        $this->make_node($programme->id, $strandid, 'sessionoutcome', 'Describe the equine distal limb', $out->outcomekey);
+
+        $out->course = $this->getDataGenerator()->create_course();
+        $out->context = \context_course::instance($out->course->id);
+        bindings::bind(['courseid' => $out->course->id], $out->yearkey, bindings::RELATION_ANCHOR, 'central');
+        return $out;
+    }
+
+    /**
+     * Insert one mirror node row, wiring parentid/path/depth.
+     *
+     * @param int $programmeid Programme id.
+     * @param int|null $parentid Parent node id.
+     * @param string $role Derived role.
+     * @param string $title Title.
+     * @param string $uuid Composed key.
+     * @param int $deleted Soft-delete flag.
+     * @return int Node id.
+     */
+    private function make_node(
+        int $programmeid,
+        ?int $parentid,
+        string $role,
+        string $title,
+        string $uuid,
+        int $deleted = 0
+    ): int {
+        global $DB;
+        $parent = $parentid ? $DB->get_record('local_curricmap_node', ['id' => $parentid], '*', MUST_EXIST) : null;
+        $record = (object) [
+            'programmeid' => $programmeid,
+            'uuid' => $uuid,
+            'parentid' => $parentid,
+            'depth' => $parent ? $parent->depth + 1 : 0,
+            'role' => $role,
+            'title' => $title,
+            'sortorder' => 0,
+            'source' => 'sofia',
+            'deleted' => $deleted,
+        ];
+        $record->id = $DB->insert_record('local_curricmap_node', $record);
+        $record->path = ($parent ? $parent->path : '/') . $record->id . '/';
+        $DB->update_record('local_curricmap_node', $record);
+        return (int) $record->id;
+    }
+
+    /**
+     * A placeholder span as tiny_curricmap writes it.
+     *
+     * @param string $key Composed node key.
+     * @param string $display inline or card.
+     * @param string $extra Extra attributes.
+     * @return string
+     */
+    private function placeholder(string $key, string $display = 'inline', string $extra = ''): string {
+        return '<span class="curricmap" data-curricmap-node="' . $key . '"'
+            . ' data-curricmap-display="' . $display . '"' . $extra . '>fallback text</span>';
+    }
+
+    /**
+     * Run the filter over text in a context.
+     *
+     * @param string $text Text to filter.
+     * @param \context $context Rendering context.
+     * @return string
+     */
+    private function run_filter(string $text, \context $context): string {
+        $filter = new text_filter($context, []);
+        return $filter->filter($text, ['originalformat' => FORMAT_HTML]);
+    }
+
+    /**
+     * Inline placeholders render the live title; Sofia links are staff-only.
+     */
+    public function test_inline_render_student_safe(): void {
+        global $DB;
+        $seed = $this->seed();
+        $DB->set_field('local_curricmap_node', 'sofiaurl', 'https://sofia.example.com/n/1', ['uuid' => $seed->outcomekey]);
+
+        $generator = $this->getDataGenerator();
+        $student = $generator->create_user();
+        $generator->enrol_user($student->id, $seed->course->id, 'student');
+        $teacher = $generator->create_user();
+        $generator->enrol_user($teacher->id, $seed->course->id, 'editingteacher');
+
+        $this->setUser($student);
+        $html = $this->run_filter('<p>Before ' . $this->placeholder($seed->outcomekey) . ' after</p>', $seed->context);
+        $this->assertStringContainsString('Describe the equine distal limb', $html);
+        $this->assertStringNotContainsString('fallback text', $html);
+        $this->assertStringNotContainsString('sofia.example.com', $html);
+
+        $this->setUser($teacher);
+        $html = $this->run_filter($this->placeholder($seed->outcomekey), $seed->context);
+        $this->assertStringContainsString('sofia.example.com', $html);
+    }
+
+    /**
+     * Card mode renders a session's outcomes and only visible resources,
+     * merging institutional and course-scoped rows.
+     */
+    public function test_card_resources_and_visibility(): void {
+        $seed = $this->seed();
+        $other = $this->getDataGenerator()->create_course();
+
+        resources::add($seed->outcomekey, 'panopto', 'Gait lecture', 'https://example.com/p1');
+        $mine = resources::add($seed->outcomekey, 'link', 'Course notes', 'https://example.com/n1', $seed->course->id);
+        resources::add($seed->outcomekey, 'link', 'Elsewhere', 'https://example.com/x1', $other->id);
+        $hidden = resources::add($seed->outcomekey, 'link', 'Hidden notes', 'https://example.com/h1', $seed->course->id);
+        resources::set_visible($hidden, false);
+
+        $html = $this->run_filter($this->placeholder($seed->outcomekey, 'card'), $seed->context);
+        $this->assertStringContainsString('curricmap-card', $html);
+        $this->assertStringContainsString('Gait lecture', $html);
+        $this->assertStringContainsString('Course notes', $html);
+        $this->assertStringNotContainsString('Hidden notes', $html);
+        $this->assertStringNotContainsString('Elsewhere', $html);
+
+        // A strand card lists its child outcomes.
+        $html = $this->run_filter($this->placeholder($seed->strandkey, 'card'), $seed->context);
+        $this->assertStringContainsString('Describe the equine distal limb', $html);
+        $this->assertNotEmpty($mine);
+    }
+
+    /**
+     * A stale year segment re-resolves under the course's anchor year.
+     */
+    public function test_anchor_year_fallback(): void {
+        $seed = $this->seed();
+        $stalekey = self::OLDPREFIX . '_' . self::OUTCOME;
+        $html = $this->run_filter($this->placeholder($stalekey), $seed->context);
+        $this->assertStringContainsString('Describe the equine distal limb', $html);
+        $this->assertStringNotContainsString('no longer available', $html);
+    }
+
+    /**
+     * A live node outside the anchored curriculum renders the honest notice.
+     */
+    public function test_not_in_course(): void {
+        global $DB;
+        $seed = $this->seed();
+        $programmeid = (int) $DB->get_field('local_curricmap_programme', 'id', ['slug' => 'vet-med']);
+        $foreignkey = 'vet-nur_2026_27_dddddddd-4444-4444-8444-444444444444';
+        $this->make_node($programmeid, null, 'year', 'VN Year 1', $foreignkey);
+
+        $html = $this->run_filter($this->placeholder($foreignkey), $seed->context);
+        $this->assertStringContainsString('not part of this course', $html);
+    }
+
+    /**
+     * Unknown keys degrade to the fallback text; deleted nodes keep their
+     * last-known title. Neither breaks the page.
+     */
+    public function test_degradation(): void {
+        global $DB;
+        $seed = $this->seed();
+
+        $html = $this->run_filter($this->placeholder(self::PREFIX . '_eeeeeeee-5555-4555-8555-555555555555'), $seed->context);
+        $this->assertStringContainsString('fallback text', $html);
+        $this->assertStringContainsString('no longer available', $html);
+
+        $DB->set_field('local_curricmap_node', 'deleted', 1, ['uuid' => $seed->outcomekey]);
+        $html = $this->run_filter($this->placeholder($seed->outcomekey), $seed->context);
+        $this->assertStringContainsString('Describe the equine distal limb', $html);
+        $this->assertStringContainsString('no longer available', $html);
+    }
+
+    /**
+     * Quiz contexts and format_string calls leave placeholders untouched.
+     */
+    public function test_excluded_surfaces(): void {
+        $seed = $this->seed();
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $seed->course->id]);
+        $quizcontext = \context_module::instance($quiz->cmid);
+
+        $text = $this->placeholder($seed->outcomekey);
+        $this->assertSame($text, $this->run_filter($text, $quizcontext));
+
+        $filter = new text_filter($seed->context, []);
+        $this->assertSame($text, $filter->filter($text, []));
+    }
+
+    /**
+     * The uplink option names the parent node.
+     */
+    public function test_uplink(): void {
+        $seed = $this->seed();
+        $html = $this->run_filter(
+            $this->placeholder($seed->outcomekey, 'inline', ' data-curricmap-uplink="1"'),
+            $seed->context
+        );
+        $this->assertStringContainsString('Part of: Locomotor', $html);
+    }
+}

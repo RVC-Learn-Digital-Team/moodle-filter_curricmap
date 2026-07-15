@@ -1,0 +1,54 @@
+/* Rendered curriculum placeholders (filter_curricmap). */
+
+.curricmap-inline {
+    display: inline;
+}
+
+.curricmap-inline .curricmap-title {
+    background-color: rgba(13, 110, 253, 0.08);
+    border-radius: 0.25rem;
+    padding: 0 0.25rem;
+}
+
+.curricmap-card {
+    border: 1px solid rgba(0, 0, 0, 0.125);
+    border-left: 3px solid #0d6efd;
+    border-radius: 0.25rem;
+    margin: 0.5rem 0;
+    padding: 0.75rem;
+}
+
+.curricmap-card-head {
+    font-weight: 600;
+}
+
+.curricmap-card-head .curricmap-code {
+    font-weight: 400;
+    margin-left: 0.5rem;
+}
+
+.curricmap-card-outcomes {
+    margin: 0.5rem 0 0;
+}
+
+.curricmap-card-resources {
+    margin-top: 0.5rem;
+}
+
+.curricmap-card-resources .curricmap-restype {
+    font-variant: small-caps;
+    font-weight: 600;
+}
+
+.curricmap-card-resources ul {
+    margin: 0 0 0.5rem;
+}
+
+.curricmap-uplink {
+    margin-left: 0.35rem;
+    white-space: nowrap;
+}
+
+.curricmap-unavailable {
+    font-style: italic;
+}
