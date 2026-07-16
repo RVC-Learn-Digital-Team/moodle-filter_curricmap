@@ -35,9 +35,13 @@ placeholders.
 
 - [ ] Click-test round on the playground (hand-typed placeholders in a page /
       book / label / section summary) — expect wording + styling rulings
-- [ ] Uplink target refinement once the presenter can deep-link a scope
-      (mod_curricmap M4): land on the parent node's view, not just the
-      activity
+- [ ] Uplink target refinement (Brian, 2026-07-16, after first live render —
+      "Part of: Alimentary" showed unlinked): when the PARENT node is mapped
+      to a Moodle location in this course (course / section / module /
+      chapter — reverse lookup via bindings::for_node), link the uplink
+      there; a mod_curricmap presenter scoped to the parent (M4 deep link)
+      is the other candidate target where one exists. Current fallback
+      (plain "Part of:" text) stays for unmapped parents
 - [ ] Card mode: consider rendering node description (needs an HTML-safety
       ruling on Sofia description content)
 - [ ] Consume tiny_curricmap-authored placeholders once tiny ships (same
