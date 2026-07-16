@@ -49,3 +49,9 @@ which is also how to click-test without tiny_curricmap installed.
   and course-scoped resources live in local_curricmap tables and do **not** —
   restored/duplicated courses must be remapped (rollover tooling is the
   planned remedy).
+- **Teacher-authored content only.** The target surfaces (pages, books,
+  labels, section summaries) render with `noclean`, so the placeholder's
+  `data-*` attributes reach the filter intact. Content that Moodle cleans at
+  display time (forum posts, student-submitted text) has unknown `data-*`
+  attributes stripped by HTMLPurifier before any filter runs — the readable
+  fallback text shows there, by design.

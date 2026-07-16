@@ -49,6 +49,7 @@ final class text_filter_test extends \advanced_testcase {
     public function setUp(): void {
         parent::setUp();
         $this->resetAfterTest();
+        text_filter::reset_caches();
     }
 
     /**

@@ -22,6 +22,15 @@ placeholders.
 - [x] PHPUnit suite (seeded mini-mirror, no Sofia dependency); CI matching the
       suite pattern (extra-plugins local_curricmap)
 
+## v0.1.1 (built, awaiting push)
+
+- [x] reset_caches() on the filter class + setUp call in the tests: the
+      per-request static node/anchor caches outlive PHPUnit's database reset,
+      so a node soft-deleted in one test rendered live from another test's
+      cache (found by the first full-suite run on the playground; the test
+      passes in isolation, proving the cross-test leak). Correct per-request
+      behaviour in web rendering is unchanged.
+
 ## Next
 
 - [ ] Click-test round on the playground (hand-typed placeholders in a page /

@@ -48,6 +48,15 @@ class text_filter extends \core_filters\text_filter {
     protected static $anchorcache = [];
 
     /**
+     * Drop the per-request caches (needed between unit tests, where statics
+     * outlive the database reset).
+     */
+    public static function reset_caches(): void {
+        self::$nodecache = [];
+        self::$anchorcache = [];
+    }
+
+    /**
      * Replace placeholder spans with live renders.
      *
      * @param string $text Text to filter.
