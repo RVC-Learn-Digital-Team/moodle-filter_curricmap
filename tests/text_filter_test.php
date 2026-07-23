@@ -125,7 +125,7 @@ final class text_filter_test extends \advanced_testcase {
      * A placeholder span as tiny_curricmap writes it.
      *
      * @param string $key Composed node key.
-     * @param string $display inline or card.
+     * @param string $display inline, card or c4l.
      * @param string $extra Extra attributes.
      * @return string
      */
@@ -254,6 +254,51 @@ final class text_filter_test extends \advanced_testcase {
 
         $filter = new text_filter($seed->context, []);
         $this->assertSame($text, $filter->filter($text, []));
+    }
+
+    /**
+     * Adjacent c4l placeholders merge into ONE Components for Learning
+     * block, one list item per outcome, in the c4l markup.
+     */
+    public function test_c4l_outcomes_block(): void {
+        global $DB;
+        $seed = $this->seed();
+        $programmeid = (int) $DB->get_field('local_curricmap_programme', 'id', ['slug' => 'vet-med']);
+        $strandid = (int) $DB->get_field('local_curricmap_node', 'id', ['uuid' => $seed->strandkey]);
+        $secondkey = self::PREFIX . '_ffffffff-6666-4666-8666-666666666666';
+        $this->make_node($programmeid, $strandid, 'sessionoutcome', 'Interpret equine gait', $secondkey);
+
+        $text = '<p>' . $this->placeholder($seed->outcomekey, 'c4l') . ' '
+            . $this->placeholder($secondkey, 'c4l') . '</p>';
+        $html = $this->run_filter($text, $seed->context);
+        $this->assertSame(1, substr_count($html, 'class="c4l-learningoutcomes"'));
+        $this->assertStringContainsString('Learning Outcomes', $html);
+        $this->assertStringContainsString(
+            '<li><span style="font-size: 0.9375rem;">Describe the equine distal limb</span></li>',
+            $html
+        );
+        $this->assertStringContainsString(
+            '<li><span style="font-size: 0.9375rem;">Interpret equine gait</span></li>',
+            $html
+        );
+        $this->assertStringNotContainsString('fallback text', $html);
+    }
+
+    /**
+     * A container chip in c4l mode expands its child outcomes; a chip that
+     * does not resolve keeps its notice beside the block.
+     */
+    public function test_c4l_container_and_degradation(): void {
+        $seed = $this->seed();
+        $html = $this->run_filter($this->placeholder($seed->strandkey, 'c4l'), $seed->context);
+        $this->assertStringContainsString('c4l-learningoutcomes', $html);
+        $this->assertStringContainsString('Describe the equine distal limb', $html);
+
+        $text = $this->placeholder($seed->outcomekey, 'c4l') . ' '
+            . $this->placeholder(self::PREFIX . '_eeeeeeee-5555-4555-8555-555555555555', 'c4l');
+        $html = $this->run_filter($text, $seed->context);
+        $this->assertSame(1, substr_count($html, 'class="c4l-learningoutcomes"'));
+        $this->assertStringContainsString('no longer available', $html);
     }
 
     /**

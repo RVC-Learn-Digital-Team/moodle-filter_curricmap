@@ -13,8 +13,11 @@ in the umbrella repo's `TINY_FILTER_CURRICMAP_DESIGN.md`.
 ```
 
 - `data-curricmap-node` — composed node key (`slug_academicyear_uuid`).
-- `data-curricmap-display` — `inline` (title chip) or `card` (title + a
-  session's outcomes + the node's visible resources grouped by type).
+- `data-curricmap-display` — `inline` (title chip), `card` (title + a
+  session's outcomes + the node's visible resources grouped by type) or
+  `c4l` (learning outcomes in the Components for Learning markup; adjacent
+  `c4l` placeholders merge into one block — outcome nodes list their own
+  title, container nodes list their child outcomes).
 - `data-curricmap-uplink="1"` — optional: append the curricmap icon linking
   one level up the tree (to the course's curriculum map activity when one
   exists, otherwise a "Part of: …" note).

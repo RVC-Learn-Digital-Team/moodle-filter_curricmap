@@ -25,6 +25,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 $string['filtername'] = 'Curriculum map placeholders';
+$string['learningoutcomes'] = 'Learning Outcomes';
 $string['notavailable'] = '{$a} (no longer available)';
 $string['notincourse'] = '{$a} (not part of this course\'s curriculum)';
 $string['partof'] = 'Part of: {$a}';

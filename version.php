@@ -25,10 +25,10 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'filter_curricmap';
-$plugin->version   = 2026071501;
+$plugin->version   = 2026072300;
 $plugin->requires  = 2024100700; // Moodle 4.5 LTS.
 $plugin->maturity  = MATURITY_ALPHA;
-$plugin->release   = 'v0.1.1';
+$plugin->release   = 'v0.2.0';
 $plugin->dependencies = [
     'local_curricmap' => 2026071400,
 ];

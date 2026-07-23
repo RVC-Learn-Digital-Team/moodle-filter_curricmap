@@ -27,7 +27,9 @@ use local_curricmap\api\resources;
  *   <span class="curricmap" data-curricmap-node="slug_year_uuid"
  *         data-curricmap-display="inline">fallback text</span>
  * and replaced here with the node's current title, outcome text and visible
- * resources from the local_curricmap mirror. Rendering is student-safe: Sofia
+ * resources from the local_curricmap mirror. Display "c4l" renders learning
+ * outcomes in the Components for Learning markup, and adjacent c4l
+ * placeholders merge into one block. Rendering is student-safe: Sofia
  * deep links appear only for viewstaffmeta holders. Year resolution is
  * anchor-aware — when the stored key's year does not match the viewing
  * course's anchors, the raw uuid is re-resolved under the anchor years, so
@@ -40,6 +42,12 @@ use local_curricmap\api\resources;
 class text_filter extends \core_filters\text_filter {
     /** @var string Placeholder span pattern (fallback text is plain, no nested markup). */
     const PATTERN = '~<span\b([^>]*\bdata-curricmap-node="[^"]*"[^>]*)>(.*?)</span>~is';
+
+    /** @var string One placeholder span carrying display="c4l". */
+    const C4LCHIP = '<span\b(?=[^>]*\bdata-curricmap-node=")[^>]*\bdata-curricmap-display="c4l"[^>]*>.*?</span>';
+
+    /** @var string A run of adjacent c4l placeholders (whitespace or line breaks between), merged into one block. */
+    const C4LRUN = '~' . self::C4LCHIP . '(?:(?:\s|&nbsp;|<br\s*/?>)*' . self::C4LCHIP . ')*~is';
 
     /** @var array Per-request node cache, composed key => node record or null. */
     protected static $nodecache = [];
@@ -81,6 +89,11 @@ class text_filter extends \core_filters\text_filter {
         if ($this->is_excluded_context()) {
             return $text;
         }
+        $text = preg_replace_callback(
+            self::C4LRUN,
+            fn(array $match) => $this->render_c4l_run($match[0]),
+            $text
+        );
         return preg_replace_callback(
             self::PATTERN,
             fn(array $match) => $this->render_placeholder($match[1], $match[2]),
@@ -120,7 +133,27 @@ class text_filter extends \core_filters\text_filter {
 
         $courseid = $this->courseid();
         $resolved = $this->resolve_node($key, $courseid);
+        $failure = $this->failure_html($resolved, $fallback);
+        if ($failure !== null) {
+            return $failure;
+        }
 
+        $node = $resolved['node'];
+        if ($display === 'card') {
+            return $this->render_card($node, $courseid, $uplink);
+        }
+        return $this->render_inline($node, $uplink);
+    }
+
+    /**
+     * The muted notice for a placeholder that did not resolve to an
+     * in-course node, or null when it did.
+     *
+     * @param array $resolved resolve_node() result.
+     * @param string $fallback The span's inner fallback text.
+     * @return string|null
+     */
+    protected function failure_html(array $resolved, string $fallback): ?string {
         if ($resolved['node'] === null) {
             $title = $resolved['lastknown'] ?? trim(html_to_text($fallback, 0, false));
             return \html_writer::span(
@@ -134,12 +167,61 @@ class text_filter extends \core_filters\text_filter {
                 'curricmap-unavailable text-muted'
             );
         }
+        return null;
+    }
 
-        $node = $resolved['node'];
-        if ($display === 'card') {
-            return $this->render_card($node, $courseid, $uplink);
+    /**
+     * Render a run of adjacent c4l placeholders as ONE Components for
+     * Learning outcomes block, matching the markup the c4l plugin authors.
+     *
+     * An outcome node contributes its own title as a list item; a container
+     * node (session or strand) contributes its child outcomes, so the block
+     * stays live as the curriculum changes. Chips that do not resolve keep
+     * their usual muted notices, appended after the block.
+     *
+     * @param string $run The matched run of placeholder spans.
+     * @return string
+     */
+    protected function render_c4l_run(string $run): string {
+        $courseid = $this->courseid();
+        $items = [];
+        $notices = [];
+        preg_match_all(self::PATTERN, $run, $chips, PREG_SET_ORDER);
+        foreach ($chips as $chip) {
+            $resolved = $this->resolve_node($this->attribute($chip[1], 'node'), $courseid);
+            $failure = $this->failure_html($resolved, $chip[2]);
+            if ($failure !== null) {
+                $notices[] = $failure;
+                continue;
+            }
+            $node = $resolved['node'];
+            if (in_array($node->role, ['strandoutcome', 'sessionoutcome', 'programmeoutcome'])) {
+                $items[] = $node->title;
+                continue;
+            }
+            foreach (curriculum::children($node->uuid, ['strandoutcome', 'sessionoutcome']) as $outcome) {
+                $items[] = $outcome->title;
+            }
         }
-        return $this->render_inline($node, $uplink);
+
+        $out = '';
+        if ($items) {
+            $list = '';
+            foreach ($items as $item) {
+                $list .= \html_writer::tag(
+                    'li',
+                    \html_writer::tag('span', s($item), ['style' => 'font-size: 0.9375rem;'])
+                );
+            }
+            $title = \html_writer::tag(
+                'h6',
+                get_string('learningoutcomes', 'filter_curricmap'),
+                ['class' => 'c4l-learningoutcomes-title']
+            );
+            $list = \html_writer::tag('ul', $list, ['class' => 'c4l-learningoutcomes-list']);
+            $out = \html_writer::div($title . $list, 'c4l-learningoutcomes');
+        }
+        return $out . implode(' ', $notices);
     }
 
     /**
