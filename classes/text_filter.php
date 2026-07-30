@@ -186,6 +186,7 @@ class text_filter extends \core_filters\text_filter {
         $courseid = $this->courseid();
         $items = [];
         $notices = [];
+        $uplinks = [];
         preg_match_all(self::PATTERN, $run, $chips, PREG_SET_ORDER);
         foreach ($chips as $chip) {
             $resolved = $this->resolve_node($this->attribute($chip[1], 'node'), $courseid);
@@ -195,6 +196,12 @@ class text_filter extends \core_filters\text_filter {
                 continue;
             }
             $node = $resolved['node'];
+            // The uplink was silently dropped in c4l mode (found 2026-07-30).
+            // Keyed by node uuid so a merged run of chips from the same node
+            // yields one link, not one per chip.
+            if ($this->attribute($chip[1], 'uplink') === '1') {
+                $uplinks[$node->uuid] = $this->uplink_html($node);
+            }
             if (in_array($node->role, ['strandoutcome', 'sessionoutcome', 'programmeoutcome'])) {
                 $items[] = $node->title;
                 continue;
@@ -221,7 +228,7 @@ class text_filter extends \core_filters\text_filter {
             $list = \html_writer::tag('ul', $list, ['class' => 'c4l-learningoutcomes-list']);
             $out = \html_writer::div($title . $list, 'c4l-learningoutcomes');
         }
-        return $out . implode(' ', $notices);
+        return $out . implode(' ', $uplinks) . implode(' ', $notices);
     }
 
     /**
