@@ -24,6 +24,7 @@
 
 defined('MOODLE_INTERNAL') || die();
 
+$string['childnodes'] = 'Curriculum detail';
 $string['filtername'] = 'Curriculum map placeholders';
 $string['learningoutcomes'] = 'Learning Outcomes';
 $string['notavailable'] = '{$a} (no longer available)';

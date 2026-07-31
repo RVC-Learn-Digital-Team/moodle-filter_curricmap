@@ -139,10 +139,52 @@ class text_filter extends \core_filters\text_filter {
         }
 
         $node = $resolved['node'];
+        $children = $this->attribute($attributes, 'children') ?: 'none';
         if ($display === 'card') {
-            return $this->render_card($node, $courseid, $uplink);
+            return $this->render_card($node, $courseid, $uplink, $children);
         }
-        return $this->render_inline($node, $uplink);
+        return $this->render_inline($node, $uplink) . $this->children_html($node, $children);
+    }
+
+    /**
+     * One level of a node's children, per the chip's children state.
+     *
+     * States (data-curricmap-children): none (default - nothing), list (a
+     * plain list), collapsed (a closed details), expanded (an open details).
+     * One level ONLY, ruled 2026-07-31: a teacher wanting deeper drops a
+     * second chip on the deeper node. Role `other` is excluded - it is the
+     * consumer-hidden bucket everywhere else too.
+     *
+     * @param \stdClass $node Node record.
+     * @param string $state Children state from the chip.
+     * @return string Empty for state none or a childless node.
+     */
+    protected function children_html(\stdClass $node, string $state): string {
+        if (!in_array($state, ['list', 'collapsed', 'expanded'], true)) {
+            return '';
+        }
+        $children = array_filter(
+            curriculum::children($node->uuid),
+            fn($child) => $child->role !== 'other'
+        );
+        if (!$children) {
+            return '';
+        }
+        $items = '';
+        foreach ($children as $child) {
+            $role = \html_writer::span(s($child->role), 'curricmap-childrole text-muted small ml-1 ms-1');
+            $items .= \html_writer::tag('li', $this->title_html($child) . ' ' . $role);
+        }
+        $list = \html_writer::tag('ul', $items, ['class' => 'curricmap-children']);
+        if ($state === 'list') {
+            return \html_writer::div($list, 'curricmap-children-wrap');
+        }
+        $summary = \html_writer::tag('summary', get_string('childnodes', 'filter_curricmap'));
+        $attrs = ['class' => 'curricmap-children-wrap'];
+        if ($state === 'expanded') {
+            $attrs['open'] = 'open';
+        }
+        return \html_writer::tag('details', $summary . $list, $attrs);
     }
 
     /**
@@ -408,7 +450,7 @@ class text_filter extends \core_filters\text_filter {
      * @param bool $uplink Whether to append the up-one-level link.
      * @return string
      */
-    protected function render_card(\stdClass $node, ?int $courseid, bool $uplink): string {
+    protected function render_card(\stdClass $node, ?int $courseid, bool $uplink, string $children = 'none'): string {
         $head = $this->title_html($node);
         if (!empty($node->code)) {
             $head .= ' ' . \html_writer::span(s($node->code), 'curricmap-code text-muted');
@@ -427,6 +469,7 @@ class text_filter extends \core_filters\text_filter {
             $out .= \html_writer::tag('ul', $items, ['class' => 'curricmap-card-outcomes']);
         }
 
+        $out .= $this->children_html($node, $children);
         $out .= $this->resources_html($node, $courseid);
         return \html_writer::div($out, 'curricmap-card');
     }
