@@ -184,9 +184,14 @@ class text_filter extends \core_filters\text_filter {
      */
     protected function render_c4l_run(string $run): string {
         $courseid = $this->courseid();
+        // Items keyed by node uuid: a container chip expands to its outcome
+        // children, and the SAME outcomes are often also inserted as chips of
+        // their own - without the keying they listed twice (found on a
+        // 3-chip run, 2026-07-31). The uplink flag ORs across contributors,
+        // and each item's icon renders ON ITS OWN LIST ITEM, walking up from
+        // that item's node - not pooled in a row after the block.
         $items = [];
         $notices = [];
-        $uplinks = [];
         preg_match_all(self::PATTERN, $run, $chips, PREG_SET_ORDER);
         foreach ($chips as $chip) {
             $resolved = $this->resolve_node($this->attribute($chip[1], 'node'), $courseid);
@@ -196,18 +201,19 @@ class text_filter extends \core_filters\text_filter {
                 continue;
             }
             $node = $resolved['node'];
-            // The uplink was silently dropped in c4l mode (found 2026-07-30).
-            // Keyed by node uuid so a merged run of chips from the same node
-            // yields one link, not one per chip.
-            if ($this->attribute($chip[1], 'uplink') === '1') {
-                $uplinks[$node->uuid] = $this->uplink_html($node);
-            }
+            $uplink = $this->attribute($chip[1], 'uplink') === '1';
             if (in_array($node->role, ['strandoutcome', 'sessionoutcome', 'programmeoutcome'])) {
-                $items[] = $node->title;
+                $items[$node->uuid] = [
+                    'node' => $node,
+                    'uplink' => $uplink || !empty($items[$node->uuid]['uplink']),
+                ];
                 continue;
             }
             foreach (curriculum::children($node->uuid, ['strandoutcome', 'sessionoutcome']) as $outcome) {
-                $items[] = $outcome->title;
+                $items[$outcome->uuid] = [
+                    'node' => $outcome,
+                    'uplink' => $uplink || !empty($items[$outcome->uuid]['uplink']),
+                ];
             }
         }
 
@@ -215,9 +221,11 @@ class text_filter extends \core_filters\text_filter {
         if ($items) {
             $list = '';
             foreach ($items as $item) {
+                $icon = $item['uplink'] ? $this->uplink_html($item['node']) : '';
                 $list .= \html_writer::tag(
                     'li',
-                    \html_writer::tag('span', s($item), ['style' => 'font-size: 0.9375rem;'])
+                    \html_writer::tag('span', s($item['node']->title), ['style' => 'font-size: 0.9375rem;'])
+                        . $icon
                 );
             }
             $title = \html_writer::tag(
@@ -228,7 +236,7 @@ class text_filter extends \core_filters\text_filter {
             $list = \html_writer::tag('ul', $list, ['class' => 'c4l-learningoutcomes-list']);
             $out = \html_writer::div($title . $list, 'c4l-learningoutcomes');
         }
-        return $out . implode(' ', $uplinks) . implode(' ', $notices);
+        return $out . implode(' ', $notices);
     }
 
     /**
