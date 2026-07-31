@@ -491,17 +491,92 @@ class text_filter extends \core_filters\text_filter {
         if (!$parent || !empty($parent->deleted)) {
             return '';
         }
+        // The uplink walks UP the curriculum graph to the nearest ancestor
+        // that is MAPPED somewhere in this Moodle course, and links THERE -
+        // never to Sofia (ruling 2026-07-31: up one, up two if up one is not
+        // mapped, and so on; the course anchor is itself a course-grain
+        // binding, so an anchored course always terminates at its own start).
+        $courseid = $this->courseid();
+        $ancestor = $parent;
+        $url = null;
         $label = get_string('partof', 'filter_curricmap', $parent->title);
+        while ($ancestor && empty($ancestor->deleted)) {
+            $url = $this->mapped_location_url($ancestor, $courseid);
+            if ($url) {
+                $label = get_string('partof', 'filter_curricmap', $ancestor->title);
+                break;
+            }
+            $ancestor = curriculum::parent($ancestor->uuid);
+        }
+        if (!$url && $courseid !== null) {
+            $url = new \moodle_url('/course/view.php', ['id' => $courseid]);
+        }
         $icon = $OUTPUT->pix_icon('icon', $label, 'filter_curricmap');
-        $target = $this->course_map_url();
-        if ($target) {
-            return \html_writer::link(
-                $target,
-                $icon,
-                ['class' => 'curricmap-uplink', 'title' => $label]
-            );
+        if ($url) {
+            return \html_writer::link($url, $icon, ['class' => 'curricmap-uplink', 'title' => $label]);
         }
         return \html_writer::span($icon . ' ' . s($parent->title), 'curricmap-uplink text-muted');
+    }
+
+    /**
+     * The Moodle location a node is mapped to in this course, deepest grain
+     * first: book chapter, then activity, then section, then the course
+     * itself (a course-grain binding - the central anchor - resolves to the
+     * course start). Hidden activities are skipped, matching what the
+     * viewing user can actually reach.
+     *
+     * @param \stdClass $node Node record.
+     * @param int|null $courseid Viewing course id.
+     * @return \moodle_url|null Null when the node is not mapped in this course.
+     */
+    protected function mapped_location_url(\stdClass $node, ?int $courseid): ?\moodle_url {
+        global $DB;
+        if ($courseid === null) {
+            return null;
+        }
+        $rows = $DB->get_records('local_curricmap_binding', [
+            'courseid' => $courseid, 'nodeuuid' => $node->uuid, 'status' => 'active',
+        ], 'sortorder ASC, id ASC');
+        if (!$rows) {
+            return null;
+        }
+        $modinfo = get_fast_modinfo($courseid);
+        $best = null;
+        $bestgrain = -1;
+        foreach ($rows as $row) {
+            $url = null;
+            $grain = 0;
+            if (!empty($row->cmid)) {
+                $cm = $modinfo->cms[(int) $row->cmid] ?? null;
+                if (!$cm || !$cm->uservisible) {
+                    continue;
+                }
+                if (!empty($row->subitemid) && $row->component === 'mod_book') {
+                    $chapterparams = ['id' => $cm->id, 'chapterid' => (int) $row->subitemid];
+                    $url = new \moodle_url('/mod/book/view.php', $chapterparams);
+                    $grain = 3;
+                } else if (!empty($row->subitemid)) {
+                    continue;
+                } else if ($cm->url) {
+                    $url = $cm->url;
+                    $grain = 2;
+                } else {
+                    $url = new \moodle_url('/course/section.php', ['id' => (int) $cm->section]);
+                    $url->set_anchor('module-' . $cm->id);
+                    $grain = 2;
+                }
+            } else if (!empty($row->sectionid)) {
+                $url = new \moodle_url('/course/section.php', ['id' => (int) $row->sectionid]);
+                $grain = 1;
+            } else {
+                $url = new \moodle_url('/course/view.php', ['id' => $courseid]);
+            }
+            if ($url && $grain > $bestgrain) {
+                $best = $url;
+                $bestgrain = $grain;
+            }
+        }
+        return $best;
     }
 
     /**
