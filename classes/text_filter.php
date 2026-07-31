@@ -460,6 +460,10 @@ class text_filter extends \core_filters\text_filter {
      * @return string Empty when the node has no visible resources.
      */
     protected function resources_html(\stdClass $node, ?int $courseid): string {
+        if (!\local_curricmap\api\resources::enabled()) {
+            // Site master switch (Support resource linking) is off.
+            return '';
+        }
         $bytype = [];
         foreach (resources::for_node($node->uuid, $courseid) as $resource) {
             $bytype[$resource->type][] = $resource;
