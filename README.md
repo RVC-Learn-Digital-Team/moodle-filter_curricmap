@@ -58,3 +58,18 @@ which is also how to click-test without tiny_curricmap installed.
   display time (forum posts, student-submitted text) has unknown `data-*`
   attributes stripped by HTMLPurifier before any filter runs — the readable
   fallback text shows there, by design.
+
+## Dependency note: the c4l display mode
+
+The `c4l` display mode emits Components for Learning markup
+(`c4l-learningoutcomes`). The **c4l plugin must be installed on the viewing
+site** for it to look right — the filter only produces the markup; the styling
+ships with c4l itself. Without it the block degrades gracefully to a plain
+heading + list (found on the playground, 2026-07-31: correct markup, flat
+look, cause was simply c4l not installed). Add c4l to the deploy manifest for
+any environment where staff use this mode — learn-uat and production included.
+
+## License
+
+GNU GPL v3 or later. Copyright 2026 The Royal Veterinary College.
+See [LICENSE](LICENSE).
