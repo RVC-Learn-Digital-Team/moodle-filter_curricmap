@@ -312,4 +312,67 @@ final class text_filter_test extends \advanced_testcase {
         );
         $this->assertStringContainsString('Part of: Locomotor', $html);
     }
+
+    /**
+     * A multi-key list block span as tiny_curricmap writes it (v0.7.0+).
+     *
+     * @param string[] $keys Composed node keys.
+     * @param string $display card or c4l.
+     * @param string $extra Extra attributes.
+     * @return string
+     */
+    private function listblock(array $keys, string $display = 'c4l', string $extra = ''): string {
+        return '<span class="curricmap" data-curricmap-nodes="' . implode(' ', $keys) . '"'
+            . ' data-curricmap-display="' . $display . '"' . $extra . '>joined fallback</span>';
+    }
+
+    /**
+     * A c4l list block renders ONE outcomes block from all its keys, in
+     * curriculum order regardless of the order the keys were picked.
+     */
+    public function test_list_block_c4l_curriculum_order(): void {
+        global $DB;
+        $seed = $this->seed();
+        $programmeid = (int) $DB->get_field('local_curricmap_programme', 'id', ['slug' => 'vet-med']);
+        $strandid = (int) $DB->get_field('local_curricmap_node', 'id', ['uuid' => $seed->strandkey]);
+        $secondkey = self::PREFIX . '_ffffffff-6666-4666-8666-666666666666';
+        $secondid = $this->make_node($programmeid, $strandid, 'sessionoutcome', 'Interpret equine gait', $secondkey);
+        // Curriculum order: gait BEFORE distal limb.
+        $DB->set_field('local_curricmap_node', 'sortorder', 1, ['id' => $secondid]);
+        $firstid = (int) $DB->get_field('local_curricmap_node', 'id', ['uuid' => $seed->outcomekey]);
+        $DB->set_field('local_curricmap_node', 'sortorder', 2, ['id' => $firstid]);
+        text_filter::reset_caches();
+
+        // Keys deliberately in the WRONG (picked) order.
+        $html = $this->run_filter($this->listblock([$seed->outcomekey, $secondkey]), $seed->context);
+        $this->assertSame(1, substr_count($html, 'class="c4l-learningoutcomes"'));
+        $this->assertStringContainsString('Describe the equine distal limb', $html);
+        $this->assertStringContainsString('Interpret equine gait', $html);
+        $gaitpos = strpos($html, 'Interpret equine gait');
+        $limbpos = strpos($html, 'Describe the equine distal limb');
+        $this->assertLessThan($limbpos, $gaitpos);
+        $this->assertStringNotContainsString('joined fallback', $html);
+    }
+
+    /**
+     * A card list block stacks one card per member; a container key in a c4l
+     * block expands to its outcomes; a dead key degrades to a notice while
+     * the rest of the block still renders.
+     */
+    public function test_list_block_cards_containers_and_degradation(): void {
+        $seed = $this->seed();
+
+        $html = $this->run_filter($this->listblock([$seed->strandkey, $seed->outcomekey], 'card'), $seed->context);
+        $this->assertSame(2, substr_count($html, 'class="curricmap-card"'));
+
+        $html = $this->run_filter($this->listblock([$seed->strandkey]), $seed->context);
+        $this->assertStringContainsString('c4l-learningoutcomes', $html);
+        $this->assertStringContainsString('Describe the equine distal limb', $html);
+
+        $deadkey = self::PREFIX . '_eeeeeeee-5555-4555-8555-555555555555';
+        $html = $this->run_filter($this->listblock([$seed->outcomekey, $deadkey]), $seed->context);
+        $this->assertSame(1, substr_count($html, 'class="c4l-learningoutcomes"'));
+        $this->assertStringContainsString('Describe the equine distal limb', $html);
+        $this->assertStringContainsString('no longer available', $html);
+    }
 }

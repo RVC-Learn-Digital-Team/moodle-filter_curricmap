@@ -23,6 +23,23 @@ in the umbrella repo's `TINY_FILTER_CURRICMAP_DESIGN.md`.
   exists, otherwise a "Part of: …" note).
 - Inner text is the readable fallback wherever the filter doesn't run.
 
+Since v0.6.0 there is also the **list block** — one placeholder carrying
+several keys and a single presentation (what tiny_curricmap v0.7.0 inserts
+for card/c4l mode):
+
+```html
+<span class="curricmap" data-curricmap-nodes="key1 key2 key3"
+      data-curricmap-display="c4l">Title A · Title B · Title C</span>
+```
+
+- `data-curricmap-nodes` — space-separated composed keys.
+- Members render in CURRICULUM ORDER whatever order the keys appear in
+  (ruled 2026-08-25), so blocks self-heal as the curriculum changes:
+  `c4l` = one outcomes block (containers expand to their outcomes),
+  `card` = one card per member, stacked. Members that no longer resolve
+  degrade to the usual muted notices after the block. Legacy single chips
+  are untouched.
+
 Placeholders can be hand-typed — the filter doesn't care who authored them,
 which is also how to click-test without tiny_curricmap installed.
 

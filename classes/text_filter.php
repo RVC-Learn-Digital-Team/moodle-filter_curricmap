@@ -43,6 +43,9 @@ class text_filter extends \core_filters\text_filter {
     /** @var string Placeholder span pattern (fallback text is plain, no nested markup). */
     const PATTERN = '~<span\b([^>]*\bdata-curricmap-node="[^"]*"[^>]*)>(.*?)</span>~is';
 
+    /** @var string One LIST BLOCK span: data-curricmap-nodes (plural) carries several keys. */
+    const LISTPATTERN = '~<span\b([^>]*\bdata-curricmap-nodes="[^"]*"[^>]*)>(.*?)</span>~is';
+
     /** @var string One placeholder span carrying display="c4l". */
     const C4LCHIP = '<span\b(?=[^>]*\bdata-curricmap-node=")[^>]*\bdata-curricmap-display="c4l"[^>]*>.*?</span>';
 
@@ -90,6 +93,11 @@ class text_filter extends \core_filters\text_filter {
             return $text;
         }
         $text = preg_replace_callback(
+            self::LISTPATTERN,
+            fn(array $match) => $this->render_list_block($match[1], $match[2]),
+            $text
+        );
+        $text = preg_replace_callback(
             self::C4LRUN,
             fn(array $match) => $this->render_c4l_run($match[0]),
             $text
@@ -99,6 +107,104 @@ class text_filter extends \core_filters\text_filter {
             fn(array $match) => $this->render_placeholder($match[1], $match[2]),
             $text
         );
+    }
+
+    /**
+     * Render one multi-key LIST BLOCK (data-curricmap-nodes): a single
+     * editing unit carrying several composed keys and ONE presentation,
+     * inserted by tiny_curricmap for card/c4l mode since its v0.7.0.
+     * Members render in CURRICULUM ORDER whatever order they were picked in
+     * (ruled 2026-08-25), so blocks self-heal as the curriculum changes.
+     * Members that no longer resolve degrade to the usual muted notices
+     * after the block; legacy single chips are untouched by this path.
+     *
+     * @param string $attributes The span tag's attribute string.
+     * @param string $fallback The span's inner fallback text (joined titles).
+     * @return string
+     */
+    protected function render_list_block(string $attributes, string $fallback): string {
+        $keys = preg_split('/\s+/', $this->attribute($attributes, 'nodes'), -1, PREG_SPLIT_NO_EMPTY);
+        $display = $this->attribute($attributes, 'display') ?: 'card';
+        $uplink = $this->attribute($attributes, 'uplink') === '1';
+        $children = $this->attribute($attributes, 'children') ?: 'none';
+        $courseid = $this->courseid();
+
+        $nodes = [];
+        $notices = [];
+        foreach ($keys as $key) {
+            $resolved = $this->resolve_node($key, $courseid);
+            // Per-member failures fall back to the mirror's last-known title
+            // (failure_html prefers it); the raw key only shows when the
+            // mirror never knew the node at all.
+            $failure = $this->failure_html($resolved, $key);
+            if ($failure !== null) {
+                $notices[] = $failure;
+                continue;
+            }
+            $nodes[$resolved['node']->uuid] = $resolved['node'];
+        }
+        $nodes = $this->tree_sort(array_values($nodes));
+        if (!$nodes) {
+            return implode(' ', $notices);
+        }
+
+        if ($display === 'c4l') {
+            $entries = array_map(fn($node) => ['node' => $node, 'uplink' => $uplink], $nodes);
+            $items = $this->collect_c4l_items($entries);
+            return $this->c4l_block_html($items) . implode(' ', $notices);
+        }
+        // Card (and anything unexpected degrades to card): one card per
+        // member, stacked, block-level options applied to each.
+        $out = '';
+        foreach ($nodes as $node) {
+            $out .= $this->render_card($node, $courseid, $uplink, $children);
+        }
+        return $out . implode(' ', $notices);
+    }
+
+    /**
+     * Sort nodes into curriculum (tree) order: sibling sortorder at every
+     * level of the path, node id as the tiebreak.
+     *
+     * @param \stdClass[] $nodes Node records.
+     * @return \stdClass[]
+     */
+    protected function tree_sort(array $nodes): array {
+        global $DB;
+        $ancestorids = [];
+        foreach ($nodes as $node) {
+            foreach (array_filter(array_map('intval', explode('/', (string) $node->path))) as $id) {
+                $ancestorids[$id] = $id;
+            }
+        }
+        $orders = [];
+        if ($ancestorids) {
+            [$insql, $params] = $DB->get_in_or_equal(array_values($ancestorids), SQL_PARAMS_NAMED);
+            $sql = "SELECT id, sortorder FROM {local_curricmap_node} WHERE id $insql";
+            $orders = $DB->get_records_sql_menu($sql, $params);
+        }
+        $sortkeys = [];
+        foreach ($nodes as $index => $node) {
+            $key = [];
+            foreach (array_filter(array_map('intval', explode('/', (string) $node->path))) as $id) {
+                $key[] = (int) ($orders[$id] ?? 0);
+                $key[] = $id;
+            }
+            $sortkeys[$index] = $key;
+        }
+        $indexes = array_keys($nodes);
+        usort($indexes, function (int $a, int $b) use ($sortkeys): int {
+            $keya = $sortkeys[$a];
+            $keyb = $sortkeys[$b];
+            $shared = min(count($keya), count($keyb));
+            for ($i = 0; $i < $shared; $i++) {
+                if ($keya[$i] !== $keyb[$i]) {
+                    return $keya[$i] <=> $keyb[$i];
+                }
+            }
+            return count($keya) <=> count($keyb);
+        });
+        return array_map(fn($index) => $nodes[$index], $indexes);
     }
 
     /**
@@ -232,7 +338,7 @@ class text_filter extends \core_filters\text_filter {
         // 3-chip run, 2026-07-31). The uplink flag ORs across contributors,
         // and each item's icon renders ON ITS OWN LIST ITEM, walking up from
         // that item's node - not pooled in a row after the block.
-        $items = [];
+        $entries = [];
         $notices = [];
         preg_match_all(self::PATTERN, $run, $chips, PREG_SET_ORDER);
         foreach ($chips as $chip) {
@@ -242,8 +348,28 @@ class text_filter extends \core_filters\text_filter {
                 $notices[] = $failure;
                 continue;
             }
-            $node = $resolved['node'];
-            $uplink = $this->attribute($chip[1], 'uplink') === '1';
+            $entries[] = [
+                'node' => $resolved['node'],
+                'uplink' => $this->attribute($chip[1], 'uplink') === '1',
+            ];
+        }
+        $items = $this->collect_c4l_items($entries);
+        return $this->c4l_block_html($items) . implode(' ', $notices);
+    }
+
+    /**
+     * Build the c4l outcome items from (node, uplink) entries: an outcome
+     * node contributes itself, a container contributes its child outcomes,
+     * keyed by uuid so duplicates merge (uplink ORs across contributors).
+     *
+     * @param array[] $entries [{node, uplink}] contributors.
+     * @return array[] Items keyed by outcome uuid: {node, uplink}.
+     */
+    protected function collect_c4l_items(array $entries): array {
+        $items = [];
+        foreach ($entries as $entry) {
+            $node = $entry['node'];
+            $uplink = $entry['uplink'];
             if (in_array($node->role, ['strandoutcome', 'sessionoutcome', 'programmeoutcome'])) {
                 $items[$node->uuid] = [
                     'node' => $node,
@@ -258,27 +384,36 @@ class text_filter extends \core_filters\text_filter {
                 ];
             }
         }
+        return $items;
+    }
 
-        $out = '';
-        if ($items) {
-            $list = '';
-            foreach ($items as $item) {
-                $icon = $item['uplink'] ? $this->uplink_html($item['node']) : '';
-                $list .= \html_writer::tag(
-                    'li',
-                    \html_writer::tag('span', s($item['node']->title), ['style' => 'font-size: 0.9375rem;'])
-                        . $icon
-                );
-            }
-            $title = \html_writer::tag(
-                'h6',
-                get_string('learningoutcomes', 'filter_curricmap'),
-                ['class' => 'c4l-learningoutcomes-title']
-            );
-            $list = \html_writer::tag('ul', $list, ['class' => 'c4l-learningoutcomes-list']);
-            $out = \html_writer::div($title . $list, 'c4l-learningoutcomes');
+    /**
+     * Emit one Components for Learning outcomes block from collected items,
+     * matching the markup the c4l plugin authors. Empty items = empty string.
+     *
+     * @param array[] $items From collect_c4l_items().
+     * @return string
+     */
+    protected function c4l_block_html(array $items): string {
+        if (!$items) {
+            return '';
         }
-        return $out . implode(' ', $notices);
+        $list = '';
+        foreach ($items as $item) {
+            $icon = $item['uplink'] ? $this->uplink_html($item['node']) : '';
+            $list .= \html_writer::tag(
+                'li',
+                \html_writer::tag('span', s($item['node']->title), ['style' => 'font-size: 0.9375rem;'])
+                    . $icon
+            );
+        }
+        $title = \html_writer::tag(
+            'h6',
+            get_string('learningoutcomes', 'filter_curricmap'),
+            ['class' => 'c4l-learningoutcomes-title']
+        );
+        $list = \html_writer::tag('ul', $list, ['class' => 'c4l-learningoutcomes-list']);
+        return \html_writer::div($title . $list, 'c4l-learningoutcomes');
     }
 
     /**
