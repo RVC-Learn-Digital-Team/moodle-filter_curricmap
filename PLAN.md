@@ -65,3 +65,56 @@ placeholders.
 - [ ] Consume tiny_curricmap-authored placeholders once tiny ships (same
       markup — no changes expected)
 - [ ] Behat pass alongside the suite's hardening milestone
+
+## Shared content mapping decision — 2026-11-12
+
+Umbrella `MATCHING.md` §4.4 is authoritative; implementation belongs to
+`local_curricmap` and is in progress on `next_steps`. Site administrators establish course affiliation;
+both site and authorised course administrators map content, and course
+administrators may overwrite existing central content mappings. Sessions and
+outcomes may occur at multiple locations. Both entry points use one content
+mapper with nested content previews and expand/collapse controls. Brian confirmed
+on 2026-11-13: Show all reveals the hierarchy with text previews closed; Expand all
+opens text too and becomes Collapse all. Show only top sections closes the
+hierarchy but permits opening individual branches.
+
+- [ ] Verify rendered curriculum links for nested content and multiple mapped locations
+      after the shared mapper lands, including content mappings changed by either
+      role. Reconcile affected consumers/tests if required; do not build a second
+      mapper or treat plan propagation as completed implementation.
+
+Consumer source review (2026-11-13): these consumers do not gate content links by
+binding scope. TinyMCE uses the shared resolver, which now walks subsection parents;
+filter/presenter reverse lookups already return multiple mapped locations.
+No consumer code change was identified in this review. Runtime verification is
+still pending the updated local plugin and the approved test environment.
+
+## Sofia change reporting — agreed 2026-12-17
+
+Full design in `moodle-local_curricmap/PLAN.md`, "Sofia change reporting". This
+plugin changes first, because the proof of concept would otherwise report
+breakage that has been agreed is not breakage.
+
+- [ ] **Out-of-subtree content renders normally.** Authors may legitimately
+      insert material from outside the course's own subtree, and a node Sofia
+      moves between subtrees must keep working. `failure_html()` already holds
+      the resolved live node and discards it; drop the `notincourse` state and
+      retire its lang string.
+- [ ] **Split the remaining failure state in two.** A null resolution today
+      conflates "the mirror never knew this key" with "this node is
+      soft-deleted". New strings: `contenterror` = "Sofia curriculum content
+      error", `contentdeleted` = "Sofia curriculum content deleted".
+- [ ] List blocks need no behaviour change: `render_list_block()` already
+      renders what resolves in curriculum order and appends failures after the
+      block, so a deleted member of a four-code block drops out of the list
+      cleanly. Wording only.
+- [ ] Inline chips take the message in place. They cannot vanish — the filter
+      is handed one span and cannot see the punctuation around it, so removing
+      one of "demonstrate [A], [B] and [C]" would leave ", and".
+
+**Standing constraint: the filter never writes back to the stored field.** It
+runs on output, on every page view, for every user including students.
+Correcting content from there would fire off a student's page load and would
+destroy the placeholder code the report needs in order to say "deleted".
+Suppression is render-time only, so the text heals by itself if Sofia restores
+the node or a sync wrongly soft-deleted it.
